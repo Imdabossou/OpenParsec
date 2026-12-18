@@ -1,50 +1,55 @@
 # Installation and troubleshooting
 
-Follow the [README](../README.md#install) to download and verify the archive. Run installer commands from the extracted `open-parsec-0.2.0` directory, as a normal user in an active graphical session.
+Install with the steps in the [README](../README.md#install). This page covers everything after that. For Ubuntu, see [the original project](https://github.com/cottarts/Open-Parsec-for-Linux).
 
-## Before installing
+## GPU drivers
 
-```sh
-./install.sh --check
-```
+| GPU | Packages |
+| --- | --- |
+| AMD | `vulkan-radeon` (VA-API comes with `mesa`) |
+| Intel | `vulkan-intel`, `intel-media-driver` |
+| NVIDIA | `nvidia-utils` and the matching kernel driver |
 
-This check reports platform and bundled-binary availability without installing dependencies or changing services. It is not a full GPU or streaming test. The installer requires Ubuntu 24.04–26.x, x86_64, sudo, apt, systemd, Python 3 and a desktop D-Bus session. Arch Linux has its own [package](../arch/README.md); other distributions need manual adaptation.
+## What setup does
 
-The installation uses system-wide paths and sudo: it installs packages and helpers, stores host configuration under `/etc/openparsec`, enables `open-parsecd.service`, and adds a per-user session service and desktop integration. Sign-in happens in a terminal. Do not run the complete installer as root or from a headless SSH session.
+`open-parsec-setup` signs you in to Parsec, starts `open-parsecd.service` now and at boot, enables the session helper, and adds the panel to your login. It asks whether the panel may change settings without a password. Settings are kept in `/etc/openparsec` and `~/.config/openparsec`.
 
-Keep your existing GPU drivers. Vulkan and hardware encoding must work on the host. GNOME display-mode integration relies on Mutter; custom EDID installation is outside this guide. Remote access still depends on the host being awake and network connectivity.
+If you used the original project's `install.sh` before, remove that install first with its `scripts/uninstall-openparsec.sh`.
 
-## Diagnose without changing configuration
+## Desktop support
+
+| Desktop | Streaming | Display modes in the panel | Clipboard |
+| --- | --- | --- | --- |
+| KDE Plasma (Wayland) | yes | yes, needs `libkscreen` | through Plasma's clipboard |
+| GNOME | yes | yes | switch in Settings |
+| Others | needs a session that reaches `graphical-session.target` | no | no |
+
+This table is what the code supports, not a list of tested machines. Plasma keeps every mode change, so if the panel dies during the 15 second confirmation, set the mode back in System Settings.
+
+## When something is wrong
 
 ```sh
 systemctl status open-parsecd.service --no-pager
 systemctl --user status open-parsec-session.service --no-pager
+journalctl -u open-parsecd.service -b --no-pager
 open-parsec doctor
 ```
 
-For recent service messages:
+Before sharing any output, remove tokens, account details, hostnames, IP addresses and personal paths. Never share `/etc/openparsec/session.env`.
+
+If your sign-in expired, run `sudo open-parsec-login --install`. Closing the panel does not stop hosting, because the service runs separately.
+
+The official Parsec client for Linux can fail to decode with FFmpeg 8; see [client compatibility](CLIENT-COMPATIBILITY.md).
+
+## Update
+
+Pull, then run `makepkg -si` again in `arch/` and restart `open-parsecd.service`. Restarting disconnects clients.
+
+## Remove
 
 ```sh
-journalctl -u open-parsecd.service -n 100 --no-pager
-journalctl --user -u open-parsec-session.service -n 100 --no-pager
+open-parsec-setup --undo
+sudo pacman -Rns open-parsec
 ```
 
-Inspect output locally before sharing: remove tokens, account details, hostnames, IP addresses and personal paths. Never upload `/etc/openparsec/session.env` or an unfiltered configuration directory.
-
-If sign-in expired, rerun `sudo open-parsec-login --install` from a terminal. This changes saved authentication; only do it when authentication is the problem. If the panel closes but hosting continues, that is expected: the service runs separately from the interface.
-
-## Remove the application
-
-These commands modify the installation. Run them from the extracted archive only when you intend to uninstall:
-
-```sh
-sudo sh scripts/uninstall-openparsec.sh
-systemctl --user disable --now open-parsec-session.service
-rm -f ~/.config/autostart/org.openparsec.Desktop.desktop
-```
-
-Configuration and authentication files may remain under `/etc/openparsec` and `~/.config/openparsec`. Review them before removing them separately. Uninstalling the application does not revoke a session on Parsec's servers.
-
-## Source builds
-
-Source is included in the archive. Read its `README.lowlat.md`, `Cargo.toml`, `rust-toolchain.toml` and `scripts/build-openparsec.sh` before building. A source build needs Rust and native build dependencies; the bundled binary installation does not.
+Your sign-in and settings stay until you delete `/etc/openparsec` and `~/.config/openparsec`. Removing the package does not sign the session out on Parsec's servers; `sudo open-parsec-login --logout` does, if you run it first.

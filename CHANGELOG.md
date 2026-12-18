@@ -1,3 +1,9 @@
+# Arch package 0.2.0-1 — 2026-12-18
+
+- First Arch Linux package, built from source, with KDE Plasma support and screen selection. See the [packaging notes](arch/README.md).
+
+The entries below are from the original project.
+
 # 0.2.0 — 2026-12-17
 
 ## Dual displays and AltGr support

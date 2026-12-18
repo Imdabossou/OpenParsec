@@ -1,6 +1,8 @@
 # Contributing
 
-Please report reproducible bugs with Ubuntu version, desktop/session type (Wayland or X11), GPU and driver, archive version, expected behavior and actual behavior. Include only relevant, sanitized diagnostic output. Do not upload credentials, account responses, configuration directories or private screenshots.
+This repository is the Arch Linux package. Problems that also happen on Ubuntu belong in [the original project](https://github.com/cottarts/Open-Parsec-for-Linux/issues). Application changes for Arch go in `arch/arch.patch`; see the [packaging notes](arch/README.md).
+
+Please report reproducible bugs with your kernel and package version (`pacman -Q linux open-parsec`), desktop/session type (Wayland or X11), GPU and driver, expected behavior and actual behavior. Include only relevant, sanitized diagnostic output. Do not upload credentials, account responses, configuration directories or private screenshots.
 
 The repository currently distributes source and binaries together in an archive. Documentation and packaging changes can be proposed directly here. Application changes must identify the affected source files inside the archive and describe how a replacement archive was built and tested. Do not label a binary as validated without testing it on the stated hardware.
 
