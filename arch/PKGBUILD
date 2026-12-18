@@ -5,7 +5,7 @@ pkgver=0.2.0
 pkgrel=1
 pkgdesc='Experimental Parsec host with a GTK control panel and KDE Plasma support'
 arch=('x86_64')
-url='https://github.com/Imdabossou/Open-Parsec-for-Arch'
+url='https://github.com/Imdabossou/OpenParsec'
 license=('MIT' 'GPL-3.0-only')
 depends=('gcc-libs' 'glibc' 'gtk3' 'hicolor-icon-theme' 'libayatana-appindicator' 'libglvnd'
          'libpulse' 'libva' 'mesa' 'polkit' 'python' 'python-gobject' 'sudo' 'systemd' 'vulkan-icd-loader')
