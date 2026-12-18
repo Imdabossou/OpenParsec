@@ -18,6 +18,8 @@ This version uses Parsec services and requires a Parsec account. Use the officia
 
 ## Install
 
+**Arch Linux:** build the package in [arch/](arch/README.md), which also adds KDE Plasma support. The rest of this section is for Ubuntu.
+
 The guided installer targets **Ubuntu 24.04–26.x on x86_64**, with a graphical session and systemd. GPU drivers must already provide Vulkan and a supported hardware encoder. This is experimental: the installer accepts these Ubuntu versions, but that does not establish compatibility with every GPU or desktop combination.
 
 1. Download the [0.2.0 archive](https://github.com/cottarts/Open-Parsec-for-Linux/raw/main/open-parsec-0.2.0-linux-x86_64.tar.gz) and [SHA256SUMS](SHA256SUMS) into the same directory.

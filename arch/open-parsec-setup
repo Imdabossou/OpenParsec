@@ -1,0 +1,77 @@
+#!/bin/bash
+# Per-user setup for the Arch package: what a package cannot own, because it
+# depends on who is hosting. Run as the desktop user; --undo reverses it.
+set -euo pipefail
+
+lib=/usr/lib/open-parsec
+rule=/etc/polkit-1/rules.d/49-openparsec.rules
+usage='Usage: open-parsec-setup [--undo]'
+
+die() { echo "open-parsec-setup: $*" >&2; exit 2; }
+
+[[ $# -le 1 ]] || die "$usage"
+[[ $EUID -ne 0 ]] || die 'run this as your desktop user, not with sudo'
+user=$(id -un)
+[[ $user =~ ^[a-zA-Z0-9_.-]+$ ]] || die 'unsupported user name'
+
+case "${1:-}" in
+  --undo)
+    sudo systemctl disable --now open-parsecd.service || true
+    systemctl --user disable --now open-parsec-session.service openparsec-clipboard.service || true
+    rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/org.openparsec.Desktop.desktop"
+    sudo rm -f "$rule"
+    echo 'Hosting is off. Sign-in and settings are still in /etc/openparsec and ~/.config/openparsec.'
+    exit ;;
+  '') ;;
+  *) die "$usage" ;;
+esac
+
+[[ -n ${DBUS_SESSION_BUS_ADDRESS:-} && -n ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]] ||
+  die 'run this from a terminal in your graphical session'
+[[ ! -e /opt/open-parsec ]] ||
+  die "the archive's own install is in /opt/open-parsec; remove it with its scripts/uninstall-openparsec.sh first"
+! systemctl is-active --quiet lowlatd.service || die 'stop lowlatd.service first; both hosts cannot run together'
+
+cat <<TEXT
+This sets up hosting for $user: the system service (runs as root, starts at
+boot), the session helper, and the panel at login. You sign in to Parsec here.
+
+TEXT
+read -rp 'Also let the panel change settings and restart the service without a password? [y/N] ' answer
+
+sudo install -d /etc/openparsec
+if ! sudo test -e /etc/openparsec/settings.env; then
+  python3 - "$lib/apps/control" <<'PY' | sudo install -m 600 /dev/stdin /etc/openparsec/settings.env
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import control, displays
+directory = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'openparsec'
+config = control.load(directory)
+if not config['output2']:
+    try: primary = next((m['connector'] for m in displays.monitors()), None)
+    except displays.ERRORS: primary = None
+    config['output2'] = displays.choose(config, displays.connected(), primary)[1] or ''
+print(control.environment(control.save(directory, config)), end='')
+PY
+fi
+if ! sudo test -e /etc/openparsec/session.env; then
+  echo 'KESSEL_SESSION=' | sudo install -m 600 /dev/stdin /etc/openparsec/session.env
+fi
+if [[ $answer == [yY]* ]]; then
+  sed "s/@OWNER@/$user/g" "$lib/49-openparsec.rules" | sudo install -m 644 /dev/stdin "$rule"
+else
+  sudo rm -f "$rule"
+fi
+sudo modprobe uinput
+
+systemctl --user daemon-reload
+systemctl --user enable open-parsec-session.service
+systemctl --user restart open-parsec-session.service
+python3 "$lib/setup-desktop.py"
+
+echo
+echo 'Parsec sign-in (your password goes only to Parsec):'
+sudo open-parsec-login --install
+sudo systemctl enable --now open-parsecd.service
+echo 'Done. Open Parsec is in your application menu.'

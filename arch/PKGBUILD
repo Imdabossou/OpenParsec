@@ -1,0 +1,82 @@
+# Builds the host from the source inside the release archive; the binaries
+# bundled there are deleted before anything is compiled.
+pkgname=open-parsec
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Experimental Linux host for Parsec clients, with a GTK control panel'
+arch=('x86_64')
+url='https://github.com/Imdabossou/Open-Parsec-for-Linux'
+license=('MIT' 'GPL-3.0-only')
+depends=('gcc-libs' 'glibc' 'gtk3' 'hicolor-icon-theme' 'libayatana-appindicator' 'libglvnd'
+         'libpulse' 'libva' 'mesa' 'polkit' 'python' 'python-gobject' 'sudo' 'systemd' 'vulkan-icd-loader')
+makedepends=('cargo')
+optdepends=('libkscreen: display modes on Plasma'
+            'vulkan-radeon: AMD capture conversion'
+            'vulkan-intel: Intel capture conversion'
+            'intel-media-driver: hardware encoding on Intel'
+            'nvidia-utils: capture and NVENC encoding on NVIDIA'
+            'xdg-terminal-exec: choose the terminal used for sign-in')
+backup=('etc/modules-load.d/open-parsec.conf')
+install=open-parsec.install
+# makepkg's LTO flags break the C and assembly in ring; Cargo does its own.
+options=('!lto' '!debug')
+_archive="open-parsec-$pkgver-linux-x86_64.tar.gz"
+source=("https://github.com/cottarts/Open-Parsec-for-Linux/raw/v$pkgver/$_archive"
+        'arch.patch'
+        'open-parsec-setup')
+sha256sums=('ff1bcdcaa74fe682e0c67c70173f47748ba77262b13f11465b244c120c2d707c'
+            '5d8a300a5bb3ee7bd18ee9b3f409c4ebd56811216ba72cfa2e5fe28f4bca9618'
+            'e5969043e1e73c1aae9050cc1154989168a70349b1ca7ca978f8505d08bb446b')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  rm -rf bin
+  patch -Np1 -i ../arch.patch
+  # Packages may not use /usr/local, and /opt is not needed.
+  sed -i 's|/usr/local/libexec/openparsec-apply|/usr/lib/open-parsec/openparsec-apply|g; s|/opt/open-parsec|/usr/lib/open-parsec|g' \
+    packaging/openparsec/* crates/daemon/src/gnome.rs
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p lowlatd -p open-parsec-probe
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  python -W ignore -m unittest discover -s tests/openparsec
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  local lib="$pkgdir/usr/lib/open-parsec" unit
+
+  install -Dm755 -t "$lib/bin" target/release/open-parsecd target/release/open-parsec-probe
+  install -Dm755 -t "$lib" open-parsec packaging/openparsec/openparsec-apply
+  install -Dm644 -t "$lib" scripts/setup-desktop.py packaging/openparsec/49-openparsec.rules
+  install -Dm644 -t "$lib/apps/control" apps/control/{*.py,index.html,app.js,style.css}
+  install -Dm644 -t "$lib/apps/control/assets" apps/control/assets/*
+  python -m compileall -q -s "$pkgdir" "$lib/apps/control"
+
+  install -d "$pkgdir/usr/bin"
+  ln -s ../lib/open-parsec/open-parsec "$pkgdir/usr/bin/open-parsec"
+  install -Dm755 scripts/open-parsec-login.py "$pkgdir/usr/bin/open-parsec-login"
+  install -Dm755 "$srcdir/open-parsec-setup" "$pkgdir/usr/bin/open-parsec-setup"
+
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" packaging/openparsec/open-parsecd.service
+  for unit in open-parsec-session openparsec-clipboard; do
+    install -Dm644 -t "$pkgdir/usr/lib/systemd/user" "packaging/openparsec/$unit.service"
+  done
+  install -Dm644 -t "$pkgdir/usr/share/polkit-1/actions" packaging/openparsec/org.openparsec.apply.policy
+  install -Dm644 -t "$pkgdir/usr/share/applications" packaging/openparsec/org.openparsec.Desktop.desktop
+  install -Dm644 apps/control/assets/openparsec.png \
+    "$pkgdir/usr/share/icons/hicolor/256x256/apps/org.openparsec.Desktop.png"
+  # Remote keyboard, mouse and gamepads go through uinput.
+  echo uinput | install -Dm644 /dev/stdin "$pkgdir/etc/modules-load.d/open-parsec.conf"
+
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE UPSTREAM.md \
+    apps/control/assets/LICENSE.GPL-3.0 apps/control/assets/NOTICE.md
+}

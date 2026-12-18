@@ -1,0 +1,12 @@
+post_install() {
+  echo '==> Run "open-parsec-setup" as your desktop user to sign in and start hosting.'
+}
+
+post_upgrade() {
+  echo '==> Restart open-parsecd.service to use the new version (this disconnects clients).'
+}
+
+pre_remove() {
+  systemctl disable --now open-parsecd.service 2>/dev/null || true
+  echo '==> Kept: /etc/openparsec and any /etc/polkit-1/rules.d/49-openparsec.rules.'
+}

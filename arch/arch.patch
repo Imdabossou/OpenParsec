@@ -1,0 +1,728 @@
+diff --git a/apps/control/control.py b/apps/control/control.py
+index 666541f..d55cee6 100755
+--- a/apps/control/control.py
++++ b/apps/control/control.py
+@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
+ 
+ DEFAULT = {"name": "Open Parsec", "codec": "h264", "encoder": "auto", "fps": 60,
+            "bitrate": 15, "output": "", "allow_guests": False, "owner_uid": os.getuid(), "fps2": 60,
+-           "bitrate2": 15, "dual": True, "codec2": "h264"}
++           "bitrate2": 15, "dual": True, "codec2": "h264", "output2": ""}
+ ROOT = Path(__file__).resolve().parents[2]
+ 
+ def checked(value):
+@@ -39,6 +39,8 @@ def checked(value):
+         raise ValueError("Name: 1–60 letters, digits, spaces, dots or hyphens")
+     if not isinstance(config["output"], str) or not re.fullmatch(r"(?:card\d+:[A-Za-z0-9-]+)?", config["output"]):
+         raise ValueError("Display: empty or a DRM connector such as card0:DP-1")
++    if not isinstance(config["output2"], str) or not re.fullmatch(r"[A-Za-z0-9-]{0,32}", config["output2"]):
++        raise ValueError("Second display: empty or a connector such as HDMI-A-1")
+     return config
+ 
+ def load(directory):
+@@ -70,7 +72,7 @@ def environment(config):
+             f"OPEN_PARSEC_OWNER_UID={config['owner_uid']}\n"
+             f"OPEN_PARSEC_DEFAULT_OUTPUT={config['output']}\n"
+             "OPEN_PARSEC_VISIBLE_CURSOR=1\n"
+-            f"LOWLAT_SECOND_OUTPUT={'HDMI-A-1' if config['dual'] else ''}\n"
++            f"LOWLAT_SECOND_OUTPUT={config['output2'] if config['dual'] else ''}\n"
+             f"LOWLAT_SECOND_FPS={config['fps2']}\n"
+             f"LOWLAT_SECOND_BITRATE={config['bitrate2']}\n"
+             f"LOWLAT_SECOND_CODEC={config['codec2']}\n"
+diff --git a/apps/control/desktop_app.py b/apps/control/desktop_app.py
+index 6d45554..c31050f 100644
+--- a/apps/control/desktop_app.py
++++ b/apps/control/desktop_app.py
+@@ -10,12 +10,15 @@ from i18n import _
+ from host_channel import Channel
+ 
+ LOGO = Path(__file__).with_name('assets') / 'openparsec.png'
+-HELPER = '/usr/local/libexec/openparsec-apply'
++HELPER = next((p for p in ('/usr/lib/open-parsec/openparsec-apply', '/usr/local/libexec/openparsec-apply')
++               if Path(p).exists()), '/usr/local/libexec/openparsec-apply')
+ 
+ UNIT = 'open-parsecd.service'
+-# Config keys of each screen: FPS, bitrate, codec, Mutter connector, DRM connector, role.
+-SCREENS = (('fps', 'bitrate', 'codec', 'DP-1', 'DP-1', 'Main screen'),
+-           ('fps2', 'bitrate2', 'codec2', 'HDMI-1', 'HDMI-A-1', 'Second screen'))
++# Config keys of each screen: FPS, bitrate, codec, role.
++SCREENS = (('fps', 'bitrate', 'codec', 'Main screen'), ('fps2', 'bitrate2', 'codec2', 'Second screen'))
++# Terminals that run a command, and what goes before it.
++TERMINALS = (('xdg-terminal-exec',), ('x-terminal-emulator', '-e'), ('konsole', '-e'), ('gnome-terminal', '--'),
++             ('kgx', '--'), ('ptyxis', '--'), ('alacritty', '-e'), ('kitty', '-e'), ('foot', '-e'), ('xterm', '-e'))
+ PROFILE_KEYS = ('fps', 'fps2', 'bitrate', 'bitrate2', 'codec', 'codec2', 'dual')
+ BUILTIN = {
+     'Gaming': {'fps': 0, 'fps2': 0, 'bitrate': 50, 'bitrate2': 15, 'codec': 'h264', 'codec2': 'h264', 'dual': True},
+@@ -36,10 +39,10 @@ stacksidebar row:selected { background: #a040ff; color: #ffffff; }
+ .dim { color: #9a9aa3; }
+ .value { font-size: 22px; font-weight: 600; color: #c99bff; }
+ .ok { color: #6fdc8c; } .warn { color: #ffb454; } .off { color: #ff6b6b; }
+-button { background: #30303a; color: #e6d4ff; border: none; box-shadow: none; padding: 7px 14px; border-radius: 8px; }
+-button:hover { background: #3b3b47; }
+-button.primary { background: #a040ff; color: #ffffff; }
+-button.danger { color: #ff8a8a; }
++button:not(.titlebutton) { background: #30303a; color: #e6d4ff; border: none; box-shadow: none; padding: 7px 14px; border-radius: 8px; }
++button:not(.titlebutton):hover { background: #3b3b47; }
++button.primary:not(.titlebutton) { background: #a040ff; color: #ffffff; }
++button.danger:not(.titlebutton) { color: #ff8a8a; }
+ textview, textview text { background: #111114; color: #d6d6dc; font-family: monospace; font-size: 11px; }
+ infobar revealer > box { background: #3a2a55; color: #ffffff; }
+ '''
+@@ -165,7 +168,7 @@ class App(Gtk.Application):
+         if not self.background:
+             self.window.show_all()
+         self.background = False
+-        self.refresh_dirty()
++        self.adopt_second(); self.refresh_dirty()
+ 
+     def page(self, title, key):
+         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+@@ -219,7 +222,9 @@ class App(Gtk.Application):
+         self.tell(_('Changes discarded.'))
+ 
+     def apply(self, config=None):
+-        config = config or self.config
++        config = dict(config or self.config)
++        # The host is told a connector, so "the other screen" is settled here.
++        config['output2'] = self.connectors()[1] or ''
+         try:
+             config = control.save(self.directory, config)
+         except (ValueError, OSError) as error:
+@@ -252,9 +257,9 @@ class App(Gtk.Application):
+     def toggle_service(self): self.service('stop' if self.online else 'start')
+ 
+     def terminal(self, argv):
+-        terminal = GLib.find_program_in_path('x-terminal-emulator') or GLib.find_program_in_path('gnome-terminal')
++        terminal = next((t for t in TERMINALS if GLib.find_program_in_path(t[0])), None)
+         if not terminal: self.tell(_('No terminal available for sudo.')); return
+-        subprocess.Popen([terminal, '--', *argv] if terminal.endswith('gnome-terminal') else [terminal, '-e', *argv])
++        subprocess.Popen([*terminal, *argv])
+         self.tell(_('Opened in a terminal: enter your password there.'))
+ 
+     def request(self, message):
+@@ -298,12 +303,21 @@ class App(Gtk.Application):
+ 
+     def read_monitors(self):
+         try: return {m['connector']: m for m in displays.monitors()}
+-        except GLib.Error as error:
+-            self.tell(_('Screens unreadable: {}').format(error.message)); return {}
++        except displays.ERRORS as error:
++            self.tell(_('Screens unreadable: {}').format(getattr(error, 'message', error))); return {}
++
++    def connectors(self, found=None):
++        """Main and second connector for the current settings, as the kernel names them."""
++        found = self.read_monitors() if found is None else found
++        return displays.choose(self.config, displays.connected(), next(iter(found), None))
++
++    def screens(self, found):
++        for keys, drm in zip(SCREENS, self.connectors(found)):
++            yield (*keys[:3], displays.session_name(drm) if drm else '—', drm, keys[3])
+ 
+     def update_dashboard_screens(self):
+         found = self.read_monitors()
+-        for labels, (fps_key, rate_key, codec_key, connector, _drm, role) in zip(self.screen_cards, SCREENS):
++        for labels, (fps_key, rate_key, codec_key, connector, _drm, role) in zip(self.screen_cards, self.screens(found)):
+             monitor = found.get(connector)
+             labels['title'].set_text(f"{_(role)}  ·  {connector}" + (f"  ·  {monitor['name']}" if monitor else ''))
+             labels['mode'].set_text(_('Screen mode: {}').format(mode_text(monitor and monitor['current'])))
+@@ -338,7 +352,7 @@ class App(Gtk.Application):
+         self.loading = True; self.clear(self.screens_box)
+         found = self.read_monitors()
+         customs = self.custom_modes()
+-        for fps_key, rate_key, codec_key, connector, drm, role in SCREENS:
++        for fps_key, rate_key, codec_key, connector, drm, role in self.screens(found):
+             monitor = found.get(connector)
+             card = self.card(self.screens_box)
+             head = Gtk.Box(spacing=12); card.pack_start(head, False, False, 0)
+@@ -350,6 +364,7 @@ class App(Gtk.Application):
+                 head.pack_end(switch, False, False, 0); head.pack_end(Gtk.Label(label=_('Stream this screen')), False, False, 0)
+             grid = Gtk.Grid(column_spacing=16, row_spacing=10); card.pack_start(grid, False, False, 0)
+             line = 0
++            self.row(grid, line, _('Screen'), self.output_choice(fps_key == 'fps2', drm)); line += 1
+             if monitor:
+                 modes = Gtk.Box(spacing=8)
+                 combo = Gtk.ComboBoxText(); combo.set_hexpand(True)
+@@ -382,10 +397,41 @@ class App(Gtk.Application):
+             hint = _('Falls back to H.264 if the Parsec client cannot decode HEVC.') if codec_key == 'codec' else \
+                 _('Falls back to H.264 if the Parsec client does not offer HEVC for this screen. Experimental.')
+             self.row(grid, line, _('Codec'), codec, hint); line += 2
+-            self.custom_section(card, connector, drm, monitor, customs.get(connector, []))
++            if drm: self.custom_section(card, connector, drm, monitor, customs.get(connector, []))
+         self.screens_box.show_all(); self.loading = False
+         if hasattr(self, 'screen_cards'): self.update_dashboard_screens()
+ 
++    def output_choice(self, second, drm):
++        """Which connector a stream takes. The host knows the main one by card and name."""
++        combo = Gtk.ComboBoxText(); lit = displays.connected()
++        main = self.connectors()[0]
++        if second:
++            names = [name for _card, name in lit if name != main]
++            if drm and drm not in names: names.append(drm)
++            for name in names: combo.append(name, name)
++            combo.set_active_id(drm or ''); combo.set_sensitive(bool(names))
++        else:
++            combo.append('', _('Automatic'))
++            idents = [f'{card}:{name}' for card, name in lit]
++            if self.config['output'] and self.config['output'] not in idents: idents.append(self.config['output'])
++            for ident in idents: combo.append(ident, ident)
++            combo.set_active_id(self.config['output'])
++        combo.connect('changed', lambda c: self.choose_output('output2' if second else 'output', c.get_active_id()))
++        return combo
++
++    def adopt_second(self):
++        """Name a second screen that was found but never sent to the host, so Apply is offered."""
++        if self.config['dual'] and not self.config['output2']:
++            self.config['output2'] = self.connectors()[1] or ''
++
++    def choose_output(self, key, value):
++        if self.loading or value is None: return
++        self.change(key, value)
++        # A screen cannot be both streams: let the second be found again.
++        if key == 'output' and value.split(':', 1)[-1] == self.config['output2']: self.config['output2'] = ''
++        self.adopt_second(); self.refresh_dirty()
++        GLib.idle_add(lambda: self.fill_screens() or False)
++
+     # ---------- custom resolutions ----------
+     def custom_file(self): return self.directory / 'custom-modes.json'
+ 
+@@ -465,7 +511,7 @@ class App(Gtk.Application):
+         match = monitor and next((m for m in monitor['modes'] if m['width'] == width and m['height'] == height
+                                   and abs(m['refresh'] - hz) < 0.6 and not m['vrr']), None)
+         if not match:
+-            self.tell(_('Mode {} was added but GNOME does not list it: the screen or the link refused it.').format(trying)); return
++            self.tell(_('Mode {} was added but the desktop does not list it: the screen or the link refused it.').format(trying)); return
+         self.tell(_('Mode {} added.').format(trying))
+         self.change_mode(connector, match['id'])
+ 
+@@ -474,7 +520,7 @@ class App(Gtk.Application):
+         try:
+             before = displays.snapshot()
+             displays.apply(displays.with_mode(connector, mode_id), displays.TEMPORARY)
+-        except (GLib.Error, ValueError, StopIteration) as error:
++        except displays.ERRORS as error:
+             self.tell(_('Mode refused: {}').format(getattr(error, 'message', error))); return
+         self.confirm_layout(before, _('{} switches to {}.').format(connector, mode_id))
+ 
+@@ -497,7 +543,7 @@ class App(Gtk.Application):
+                 displays.apply(displays.snapshot(), displays.PERSISTENT); self.tell(_('Display mode saved.'))
+             else:
+                 displays.apply(before, displays.TEMPORARY); self.tell(_('Previous mode restored.'))
+-        except (GLib.Error, ValueError) as error:
++        except displays.ERRORS as error:
+             self.tell(_('Display error: {}').format(getattr(error, 'message', error)))
+         GLib.timeout_add(800, lambda: self.fill_screens() or False)
+ 
+@@ -553,7 +599,7 @@ class App(Gtk.Application):
+         profile = {k: self.config[k] for k in PROFILE_KEYS}
+         if self.profile_modes.get_active():
+             try: profile['modes'] = {m['connector']: m['current']['id'] for m in displays.monitors() if m['current']}
+-            except GLib.Error: pass
++            except displays.ERRORS: pass
+         data = self.custom_profiles(); data[name] = profile
+         control.atomic(self.profiles_file(), json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+         self.profile_name.set_text(''); self.fill_profiles(); self.tell(_('Profile “{}” saved.').format(name))
+@@ -574,7 +620,7 @@ class App(Gtk.Application):
+                 for connector, mode_id in modes.items():
+                     displays.apply(displays.with_mode(connector, mode_id), displays.TEMPORARY)
+                 self.confirm_layout(before, _('Profile “{}”: screen modes changed.').format(self.profile_label(name)))
+-            except (GLib.Error, ValueError, StopIteration) as error:
++            except displays.ERRORS as error:
+                 self.tell(_('Profile modes refused: {}').format(getattr(error, 'message', error)))
+         self.config = config; self.fill_screens(); self.apply()
+         self.tell(_('Profile “{}” applied.').format(self.profile_label(name)))
+@@ -669,10 +715,13 @@ class App(Gtk.Application):
+         self.row(grid, 1, _('Allow Parsec guests'), guests)
+ 
+         clip = self.card(self.settings_box, _('Clipboard'), _('Text only, owner only. Takes effect immediately, no restart.'))
+-        switch = Gtk.Switch(active=self.state.get('clipboard_ready', False) or self.clipboard_enabled(), halign=Gtk.Align.START)
+-        switch.connect('notify::active', lambda s, _p: self.toggle_clipboard(s.get_active()))
+-        line = Gtk.Box(spacing=12); line.pack_start(Gtk.Label(label=_('Sync with my client')), False, False, 0); line.pack_start(switch, False, False, 0)
+-        clip.pack_start(line, False, False, 0)
++        if displays.PLASMA:
++            self.text(clip, _('Always on: the session service uses Plasma’s clipboard.'), 'ok')
++        else:
++            switch = Gtk.Switch(active=self.state.get('clipboard_ready', False) or self.clipboard_enabled(), halign=Gtk.Align.START)
++            switch.connect('notify::active', lambda s, _p: self.toggle_clipboard(s.get_active()))
++            line = Gtk.Box(spacing=12); line.pack_start(Gtk.Label(label=_('Sync with my client')), False, False, 0); line.pack_start(switch, False, False, 0)
++            clip.pack_start(line, False, False, 0)
+ 
+         account = self.card(self.settings_box, _('Parsec account'), _('Sign in to make this PC reachable in Parsec.'))
+         line = Gtk.Box(spacing=10); account.pack_start(line, False, False, 0)
+@@ -680,7 +729,9 @@ class App(Gtk.Application):
+         self.button(line, _('Open the Parsec client'), self.open_parsec)
+ 
+         rights = self.card(self.settings_box, _('Password-free actions'))
+-        if Path(HELPER).exists():
++        if Path(HELPER).exists() and run(['pkcheck', '--action-id', 'org.openparsec.apply', '--process', str(os.getpid())], 4)[0] != 0:
++            self.text(rights, _('Off: you are asked for your password when you change settings or the service.'), 'dim')
++        elif Path(HELPER).exists():
+             self.text(rights, _('Active: settings, service and custom resolutions work without a password.'), 'ok')
+         else:
+             self.text(rights, _('Inactive: each action opens a terminal for your password. A one-time install fixes that.'), 'warn')
+diff --git a/apps/control/displays.py b/apps/control/displays.py
+index aa36797..00b1117 100644
+--- a/apps/control/displays.py
++++ b/apps/control/displays.py
+@@ -1,10 +1,42 @@
+-"""GNOME display modes through Mutter's DisplayConfig, in the user's session."""
++"""Display modes of the user's session: Mutter's DisplayConfig here, Plasma in displays_kde."""
++import os
++from pathlib import Path
++
+ from gi.repository import Gio, GLib
+ 
+ FACE = 'org.gnome.Mutter.DisplayConfig'
+ PATH = '/org/gnome/Mutter/DisplayConfig'
+ SIGNATURE = '(uua(iiduba(ssa{sv}))a{sv})'
+ TEMPORARY, PERSISTENT = 1, 2
++ERRORS = (GLib.Error, ValueError, OSError, StopIteration)
++PLASMA = 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':')
++
++
++def connected(root='/sys/class/drm'):
++    """Lit connectors as the host names them: [('card1', 'DP-1'), ...]."""
++    found = []
++    for path in sorted(Path(root).glob('card[0-9]*-*')):
++        try:
++            lit = (path / 'status').read_text().strip() == 'connected' and (path / 'enabled').read_text().strip() == 'enabled'
++        except OSError:
++            continue
++        if lit:
++            found.append(tuple(path.name.split('-', 1)))
++    return found
++
++
++def session_name(connector):
++    """Mutter calls the kernel's HDMI-A-1 HDMI-1; Plasma keeps its name."""
++    return connector if PLASMA else connector.replace('HDMI-A-', 'HDMI-', 1)
++
++
++def choose(config, lit, primary):
++    """The (main, second) connectors for these settings; None where there is none."""
++    names = [name for _card, name in lit]
++    main = config['output'].split(':', 1)[-1] or next((n for n in names if session_name(n) == primary), None)
++    main = main or (names[0] if names else None)
++    second = config['output2'] or next((n for n in names if n != main), None)
++    return main, second if second != main else None
+ 
+ 
+ def call(method, value=None):
+@@ -22,7 +54,7 @@ def current_config(state):
+ 
+ 
+ def monitors():
+-    """Each lit monitor: connector, display name and its modes, current first."""
++    """Each lit monitor, primary first: connector, display name and modes."""
+     state = call('GetCurrentState')
+     found = []
+     for spec, modes, props in state[1]:
+@@ -35,7 +67,8 @@ def monitors():
+         current = next((m for m in listed if m['current']), None)
+         found.append({'connector': spec[0], 'name': props.get('display-name', spec[0]),
+                       'vendor': spec[1], 'product': spec[2], 'modes': listed, 'current': current})
+-    return found
++    primary = {spec[0] for logical in state[2] if logical[4] for spec in logical[5]}
++    return sorted(found, key=lambda m: m['connector'] not in primary)
+ 
+ 
+ def snapshot():
+@@ -72,3 +105,7 @@ def with_mode(connector, mode_id):
+             c[0] += delta
+     logical[5][0][1] = mode_id
+     return config
++
++
++if PLASMA:
++    from displays_kde import apply, monitors, snapshot, with_mode  # noqa: F401,E402
+diff --git a/apps/control/displays_kde.py b/apps/control/displays_kde.py
+new file mode 100644
+index 0000000..53aed6a
+--- /dev/null
++++ b/apps/control/displays_kde.py
+@@ -0,0 +1,139 @@
++"""Plasma display modes through kscreen-doctor, in the user's session.
++
++Same interface as the Mutter code in displays.py. Plasma numbers its modes
++per boot, so a mode is named here by what it is ("2560x1440@59.951"), which is
++what makes one safe to keep in a profile.
++"""
++import json
++import subprocess
++from pathlib import Path
++
++TOOL = 'kscreen-doctor'
++QUARTER_TURNS = (2, 8, 32, 128)  # KScreen's left, right, flipped90, flipped270
++
++
++def run(*args):
++    try:
++        done = subprocess.run([TOOL, *args], capture_output=True, text=True, timeout=8)
++    except FileNotFoundError:
++        raise ValueError('kscreen-doctor is missing: install libkscreen') from None
++    except subprocess.TimeoutExpired:
++        raise ValueError('Plasma did not answer') from None
++    if done.returncode != 0:
++        raise ValueError((done.stderr or done.stdout).strip() or 'kscreen-doctor failed')
++    return done.stdout
++
++
++def outputs():
++    try:
++        listed = json.loads(run('-j'))['outputs']
++    except (json.JSONDecodeError, KeyError, TypeError):
++        raise ValueError('Unexpected answer from kscreen-doctor') from None
++    return [o for o in listed if o.get('connected') and o.get('enabled')]
++
++
++def mode_id(mode):
++    return f"{mode['size']['width']}x{mode['size']['height']}@{mode['refreshRate']:.3f}"
++
++
++def current_mode(output):
++    return next((m for m in output['modes'] if m['id'] == output['currentModeId']), None)
++
++
++def screen_name(connector):
++    """The model name in the screen's EDID, or the connector without one."""
++    for path in sorted(Path('/sys/class/drm').glob(f'card[0-9]*-{connector}/edid')):
++        try:
++            edid = path.read_bytes()
++        except OSError:
++            continue
++        for at in (54, 72, 90, 108):
++            if edid[at:at + 5] == b'\0\0\0\xfc\0':
++                name = edid[at + 5:at + 18].split(b'\n')[0].decode('ascii', 'ignore').strip()
++                if name:
++                    return name
++    return connector
++
++
++def monitors():
++    """Each lit monitor, primary first, shaped like displays.monitors()."""
++    found = []
++    for output in sorted(outputs(), key=lambda o: o.get('priority') or 99):
++        now = current_mode(output)
++        preferred = {mode_id(m) for m in output['modes'] if m['id'] in output.get('preferredModes', [])}
++        listed = {}
++        for mode in output['modes']:
++            ident = mode_id(mode)
++            # Screens repeat a timing under several numbers; one entry is enough.
++            listed.setdefault(ident, {
++                'id': ident, 'width': mode['size']['width'], 'height': mode['size']['height'],
++                'refresh': mode['refreshRate'], 'vrr': False,
++                'current': now is not None and ident == mode_id(now),
++                'preferred': ident in preferred})
++        modes = list(listed.values())
++        found.append({'connector': output['name'], 'name': screen_name(output['name']),
++                      'vendor': '', 'product': '', 'modes': modes,
++                      'current': next((m for m in modes if m['current']), None)})
++    return found
++
++
++def snapshot():
++    return {o['name']: {'mode': mode_id(current_mode(o)), 'x': o['pos']['x'], 'y': o['pos']['y']}
++            for o in outputs() if current_mode(o)}
++
++
++def arguments(config, listed):
++    """The kscreen-doctor settings for a layout; refuses what is not there."""
++    args = []
++    for name, wanted in config.items():
++        output = next((o for o in listed if o['name'] == name), None)
++        if output is None:
++            raise ValueError('Screen not found: ' + name)
++        now = current_mode(output)
++        if now is None or mode_id(now) != wanted['mode']:
++            mode = next((m for m in output['modes'] if mode_id(m) == wanted['mode']), None)
++            if mode is None:
++                raise ValueError('Mode not available: ' + wanted['mode'])
++            args.append(f"output.{name}.mode.{mode['id']}")
++        if (output['pos']['x'], output['pos']['y']) != (wanted['x'], wanted['y']):
++            args.append(f"output.{name}.position.{wanted['x']},{wanted['y']}")
++    return args
++
++
++def apply(config, _method):
++    """Plasma remembers every change, so there is no temporary one to ask for."""
++    args = arguments(config, outputs())
++    if not args:
++        return
++    run(*args)
++    # The tool can exit cleanly on a change the compositor refused.
++    now = snapshot()
++    for name, wanted in config.items():
++        if now.get(name, {}).get('mode') != wanted['mode']:
++            raise ValueError(f"Plasma did not switch {name} to {wanted['mode']}")
++
++
++def with_mode(connector, ident):
++    return planned(outputs(), connector, ident)
++
++
++def planned(listed, connector, ident):
++    """The current layout with one screen switched; those to its right follow."""
++    target = next((o for o in listed if o['name'] == connector), None)
++    if target is None:
++        raise ValueError('Screen not found: ' + connector)
++    new = next((m for m in target['modes'] if mode_id(m) == ident), None)
++    old = current_mode(target)
++    if new is None or old is None:
++        raise ValueError('Mode not available: ' + ident)
++    if target.get('replicationSource') or any(o.get('replicationSource') == target['id'] for o in listed):
++        raise ValueError('Mirrored screens: change them in System Settings')
++    side = 'height' if target.get('rotation') in QUARTER_TURNS else 'width'
++    delta = round((new['size'][side] - old['size'][side]) / (target.get('scale') or 1))
++    config = {o['name']: {'mode': mode_id(current_mode(o)), 'x': o['pos']['x'], 'y': o['pos']['y']}
++              for o in listed if current_mode(o)}
++    for name, place in config.items():
++        if name != connector and place['x'] > target['pos']['x']:
++            place['x'] += delta
++    config[connector]['mode'] = ident
++    return config
+diff --git a/apps/control/i18n.py b/apps/control/i18n.py
+index cd65918..cacd9af 100644
+--- a/apps/control/i18n.py
++++ b/apps/control/i18n.py
+@@ -64,6 +64,11 @@ FRENCH = {
+     'Target: {}  ·  {} Mbit/s max.  ·  {}': 'Cible : {}  ·  {} Mbit/s max.  ·  {}',
+     'Live performance': 'Performances en direct',
+     'Refreshed every 2 seconds while the window is open.': 'Mis à jour toutes les 2 secondes pendant que la fenêtre est ouverte.',
++    'Off: you are asked for your password when you change settings or the service.':
++        'Désactivé : votre mot de passe est demandé pour changer les réglages ou le service.',
++    'Screen': 'Écran', 'Automatic': 'Automatique',
++    'Always on: the session service uses Plasma’s clipboard.':
++        'Toujours actif : le service de session utilise le presse-papiers de Plasma.',
+     'NVENC load': 'Charge NVENC', 'Encoding': 'Encodage', 'Network latency': 'Latence réseau',
+     'Encoder latency': 'Latence encodeur', 'Encoded streams': 'Flux encodés',
+     'Sent: {}': 'Débit envoyé : {}',
+@@ -111,8 +116,8 @@ FRENCH = {
+     'Updating the screen’s modes…': 'Mise à jour des modes de l’écran…',
+     'The screen refused: {}': 'L’écran a refusé : {}',
+     'Mode {} added.': 'Mode {} ajouté.',
+-    'Mode {} was added but GNOME does not list it: the screen or the link refused it.':
+-        'Mode {} ajouté, mais GNOME ne le propose pas : l’écran ou la liaison l’a refusé.',
++    'Mode {} was added but the desktop does not list it: the screen or the link refused it.':
++        'Mode {} ajouté, mais le bureau ne le propose pas : l’écran ou la liaison l’a refusé.',
+     'At most 6 custom resolutions per screen.': 'Au plus 6 résolutions personnalisées par écran.',
+     'Mode refused: {}': 'Mode refusé : {}',
+     'Keep this display mode?': 'Garder ce mode d’affichage ?',
+diff --git a/crates/daemon/src/channel.rs b/crates/daemon/src/channel.rs
+index d4d006b..e6d362a 100644
+--- a/crates/daemon/src/channel.rs
++++ b/crates/daemon/src/channel.rs
+@@ -799,9 +799,12 @@ fn deliver_clipboard(body: &[u8], active: Option<u32>) -> bool {
+ }
+ 
+ pub(crate) fn clipboard_ready() -> bool {
+-    TRAYS
+-        .lock()
+-        .is_ok_and(|live| live.iter().any(|h| h.can.clipboard))
++    // Plasma's clipboard comes through the session helper, not a tray.
++    [&TRAYS, &HELPERS].iter().any(|group| {
++        group
++            .lock()
++            .is_ok_and(|live| live.iter().any(|h| h.can.clipboard))
++    })
+ }
+ 
+ pub(crate) fn clipboard_sender(peer: Peer) -> bool {
+diff --git a/packaging/openparsec/openparsec-apply b/packaging/openparsec/openparsec-apply
+index 5a69a6b..d3bef02 100755
+--- a/packaging/openparsec/openparsec-apply
++++ b/packaging/openparsec/openparsec-apply
+@@ -9,10 +9,9 @@ import glob, json, math, os, pwd, re, shlex, stat, subprocess, sys, tempfile, ti
+ 
+ UNIT = "open-parsecd.service"
+ TARGET = "/etc/openparsec/settings.env"
+-SECOND_OUTPUT = "HDMI-A-1"
+ LIMIT = 64 * 1024
+ EDID_DIR = "/etc/openparsec"
+-CONNECTORS = ("DP-1", "HDMI-A-1")
++CONNECTOR = re.compile(r"[A-Za-z0-9-]{1,32}")
+ MODE = re.compile(r"(\d{3,4})x(\d{3,4})@(\d{2,3})")
+ 
+ # ---- custom modes (same code as setup/edid_modes.py) ----
+@@ -113,7 +112,7 @@ def read_settings(uid):
+ def checked(data, uid):
+     default = {"name": "Open Parsec", "codec": "h264", "encoder": "auto", "fps": 60, "fps2": 60,
+                "bitrate": 15, "bitrate2": 15, "output": "", "allow_guests": False,
+-               "owner_uid": uid, "dual": True, "codec2": "h264"}
++               "owner_uid": uid, "dual": True, "codec2": "h264", "output2": ""}
+     if not isinstance(data, dict) or set(data) - set(default):
+         fail("unknown fields")
+     config = default | data
+@@ -133,6 +132,8 @@ def checked(data, uid):
+         fail("invalid name")
+     if not isinstance(config["output"], str) or not re.fullmatch(r"(?:card\d+:[A-Za-z0-9-]+)?", config["output"]):
+         fail("invalid output")
++    if not isinstance(config["output2"], str) or not re.fullmatch(r"[A-Za-z0-9-]{0,32}", config["output2"]):
++        fail("invalid second output")
+     return config
+ 
+ 
+@@ -152,7 +153,7 @@ def environment(config):
+             f"OPEN_PARSEC_OWNER_UID={uid}\n"
+             f"OPEN_PARSEC_DEFAULT_OUTPUT={config['output']}\n"
+             "OPEN_PARSEC_VISIBLE_CURSOR=1\n"
+-            f"LOWLAT_SECOND_OUTPUT={SECOND_OUTPUT if config['dual'] else ''}\n"
++            f"LOWLAT_SECOND_OUTPUT={config['output2'] if config['dual'] else ''}\n"
+             f"LOWLAT_SECOND_FPS={config['fps2']}\n"
+             f"LOWLAT_SECOND_BITRATE={config['bitrate2']}\n"
+             f"LOWLAT_SECOND_CODEC={config['codec2']}\n"
+@@ -178,7 +179,8 @@ def connector_paths(name):
+     found = sorted(glob.glob(f"/sys/class/drm/card[0-9]*-{name}"))
+     if not found:
+         fail(f"{name}: connector not found")
+-    sysfs = found[0]
++    # Two cards can each have a DP-1: the one with a screen on it is meant.
++    sysfs = next((p for p in found if open(p + "/status").read().strip() == "connected"), found[0])
+     card = os.path.basename(sysfs).split("-", 1)[0][4:]
+     debug = f"/sys/kernel/debug/dri/{card}/{name}"
+     if not os.path.exists(debug + "/edid_override"):
+@@ -223,7 +225,7 @@ def hotplug(sysfs, debug):
+ 
+ 
+ def custom_modes(name, specs):
+-    if name not in CONNECTORS:
++    if not CONNECTOR.fullmatch(name):
+         fail("screen not allowed: " + name)
+     modes = []
+     for spec in specs:
+diff --git a/packaging/openparsec/openparsec-clipboard.service b/packaging/openparsec/openparsec-clipboard.service
+new file mode 100644
+index 0000000..ce9f775
+--- /dev/null
++++ b/packaging/openparsec/openparsec-clipboard.service
+@@ -0,0 +1,13 @@
++# GNOME only: Plasma's clipboard is handled by open-parsec-session.service.
++[Unit]
++Description=Open Parsec clipboard bridge
++PartOf=graphical-session.target
++After=graphical-session.target
++
++[Service]
++ExecStart=/usr/bin/python3 /opt/open-parsec/apps/control/clipboard_gnome.py
++Restart=on-failure
++RestartSec=2
++
++[Install]
++WantedBy=graphical-session.target
+diff --git a/tests/openparsec/test_control.py b/tests/openparsec/test_control.py
+index 4a4f868..e0d5b17 100644
+--- a/tests/openparsec/test_control.py
++++ b/tests/openparsec/test_control.py
+@@ -31,6 +31,12 @@ class ConfigTests(unittest.TestCase):
+             self.assertEqual(c.load(directory)['encoder'], 'vaapi')
+             self.assertIn('--encoder vaapi', (directory / 'settings.env').read_text())
+             self.assertIn('--name RenamedHost', (directory / 'settings.env').read_text())
++    def test_second_output_is_configurable_and_checked(self):
++        env=c.environment(c.DEFAULT|{'output2':'HDMI-A-3'})
++        self.assertIn('LOWLAT_SECOND_OUTPUT=HDMI-A-3\n',env)
++        self.assertIn('LOWLAT_SECOND_OUTPUT=\n',c.environment(c.DEFAULT|{'output2':'HDMI-A-3','dual':False}))
++        for bad in ('DP-1\nX=1','../DP-1',3):
++            with self.subTest(bad=bad),self.assertRaises(ValueError):c.checked({'output2':bad})
+     def test_auto_does_not_force_nvenc(self):
+         self.assertEqual(c.DEFAULT['encoder'], 'auto')
+         self.assertNotIn('--encoder', c.environment(c.DEFAULT))
+diff --git a/tests/openparsec/test_plasma.py b/tests/openparsec/test_plasma.py
+new file mode 100644
+index 0000000..0d306a9
+--- /dev/null
++++ b/tests/openparsec/test_plasma.py
+@@ -0,0 +1,96 @@
++import importlib.util
++import json
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++from unittest import mock
++sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'apps/control'))
++import displays
++import displays_kde as kde
++
++
++def mode(ident, width, height, rate):
++    return {'id': ident, 'name': f'{width}x{height}', 'refreshRate': rate, 'size': {'width': width, 'height': height}}
++
++
++def output(ident, name, x, **extra):
++    return {'id': ident, 'name': name, 'connected': True, 'enabled': True, 'currentModeId': '1', 'priority': ident,
++            'pos': {'x': x, 'y': 0}, 'scale': 1, 'rotation': 1, 'replicationSource': 0, 'preferredModes': ['1'],
++            'modes': [mode('1', 2560, 1440, 59.951), mode('2', 1920, 1080, 60.0), mode('3', 1920, 1080, 60.0)]} | extra
++
++
++class PlasmaTests(unittest.TestCase):
++    def test_screens_to_the_right_follow(self):
++        config = kde.planned([output(1, 'DP-1', 0), output(2, 'DP-2', 2560)], 'DP-1', '1920x1080@60.000')
++        self.assertEqual(config['DP-1'], {'mode': '1920x1080@60.000', 'x': 0, 'y': 0})
++        self.assertEqual(config['DP-2'], {'mode': '2560x1440@59.951', 'x': 1920, 'y': 0})
++
++    def test_scale_and_rotation_shift_by_logical_width(self):
++        listed = [output(1, 'DP-1', 0, scale=2, rotation=2), output(2, 'DP-2', 720)]
++        self.assertEqual(kde.planned(listed, 'DP-1', '1920x1080@60.000')['DP-2']['x'], 540)
++
++    def test_unknown_mode_screen_and_mirror_are_refused(self):
++        listed = [output(1, 'DP-1', 0), output(2, 'DP-2', 0, replicationSource=1)]
++        for name, ident in (('DP-9', '1920x1080@60.000'), ('DP-1', '800x600@60.000'), ('DP-1', '1920x1080@60.000')):
++            with self.subTest(name=name, ident=ident), self.assertRaises(ValueError):
++                kde.planned(listed, name, ident)
++
++    def test_only_changes_are_sent(self):
++        listed = [output(1, 'DP-1', 0), output(2, 'DP-2', 2560)]
++        config = kde.planned(listed, 'DP-1', '1920x1080@60.000')
++        self.assertEqual(kde.arguments(config, listed), ['output.DP-1.mode.2', 'output.DP-2.position.1920,0'])
++
++    def test_refused_change_is_reported(self):
++        listed = [output(1, 'DP-1', 0)]
++        with mock.patch.object(kde, 'run', return_value=json.dumps({'outputs': listed})), self.assertRaises(ValueError):
++            kde.apply({'DP-1': {'mode': '1920x1080@60.000', 'x': 0, 'y': 0}}, 1)
++
++    def test_repeated_timings_are_listed_once(self):
++        with mock.patch.object(kde, 'outputs', return_value=[output(1, 'DP-1', 0)]):
++            screen = kde.monitors()[0]
++        self.assertEqual([m['id'] for m in screen['modes']], ['2560x1440@59.951', '1920x1080@60.000'])
++        self.assertTrue(screen['current']['preferred'])
++
++
++class ChoiceTests(unittest.TestCase):
++    LIT = [('card1', 'DP-1'), ('card2', 'HDMI-A-3')]
++
++    def choose(self, primary='HDMI-A-3', lit=None, **config):
++        with mock.patch.object(displays, 'PLASMA', True):
++            return displays.choose({'output': '', 'output2': ''} | config, self.LIT if lit is None else lit, primary)
++
++    def test_primary_is_main_and_the_other_is_second(self):
++        self.assertEqual(self.choose(), ('HDMI-A-3', 'DP-1'))
++        self.assertEqual(self.choose(output='card1:DP-1'), ('DP-1', 'HDMI-A-3'))
++
++    def test_one_or_no_screen_has_no_second(self):
++        self.assertEqual(self.choose(lit=self.LIT[1:]), ('HDMI-A-3', None))
++        self.assertEqual(self.choose(lit=[]), (None, None))
++        self.assertEqual(self.choose(output2='HDMI-A-3'), ('HDMI-A-3', None))
++
++    def test_mutter_names(self):
++        with mock.patch.object(displays, 'PLASMA', False):
++            self.assertEqual(displays.choose({'output': '', 'output2': ''}, self.LIT, 'HDMI-3')[0], 'HDMI-A-3')
++
++    def test_mutter_lists_the_primary_first(self):
++        def screen(name): return ((name, 'v', 'p', 's'), [('m', 1920, 1080, 60., 1., [1.], {'is-current': True})], {})
++        state = (1, [screen('DP-1'), screen('HDMI-3')],
++                 [(0, 0, 1., 0, False, [('DP-1', 'v', 'p', 's')], {}), (1920, 0, 1., 0, True, [('HDMI-3', 'v', 'p', 's')], {})], {})
++        # Loaded afresh as GNOME, whatever desktop runs the tests.
++        spec = importlib.util.spec_from_file_location('displays_gnome', displays.__file__)
++        gnome = importlib.util.module_from_spec(spec)
++        with mock.patch.dict('os.environ', XDG_CURRENT_DESKTOP='GNOME'): spec.loader.exec_module(gnome)
++        with mock.patch.object(gnome, 'call', return_value=state):
++            self.assertEqual([m['connector'] for m in gnome.monitors()], ['HDMI-3', 'DP-1'])
++
++    def test_connected_reads_only_lit_connectors(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            for name, status, enabled in (('card0-DP-1', 'disconnected', 'disabled'), ('card1-HDMI-A-1', 'connected', 'enabled')):
++                folder = Path(tmp) / name; folder.mkdir()
++                (folder / 'status').write_text(status + '\n'); (folder / 'enabled').write_text(enabled + '\n')
++            self.assertEqual(displays.connected(tmp), [('card1', 'HDMI-A-1')])
++
++
++if __name__ == '__main__':
++    unittest.main()

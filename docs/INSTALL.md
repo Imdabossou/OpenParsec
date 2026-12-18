@@ -8,7 +8,7 @@ Follow the [README](../README.md#install) to download and verify the archive. Ru
 ./install.sh --check
 ```
 
-This check reports platform and bundled-binary availability without installing dependencies or changing services. It is not a full GPU or streaming test. The installer requires Ubuntu 24.04–26.x, x86_64, sudo, apt, systemd, Python 3 and a desktop D-Bus session. Other distributions need manual adaptation.
+This check reports platform and bundled-binary availability without installing dependencies or changing services. It is not a full GPU or streaming test. The installer requires Ubuntu 24.04–26.x, x86_64, sudo, apt, systemd, Python 3 and a desktop D-Bus session. Arch Linux has its own [package](../arch/README.md); other distributions need manual adaptation.
 
 The installation uses system-wide paths and sudo: it installs packages and helpers, stores host configuration under `/etc/openparsec`, enables `open-parsecd.service`, and adds a per-user session service and desktop integration. Sign-in happens in a terminal. Do not run the complete installer as root or from a headless SSH session.
 
