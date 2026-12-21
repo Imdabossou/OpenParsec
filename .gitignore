@@ -8,3 +8,6 @@ session.env
 /arch/pkg/
 /arch/*.pkg.tar.*
 /arch/*.tar.gz
+
+# local tools and working files, not part of the project
+/package-build/
