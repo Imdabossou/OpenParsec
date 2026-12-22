@@ -40,20 +40,24 @@ TEXT
 read -rp 'Also let the panel change settings and restart the service without a password? [y/N] ' answer
 
 sudo install -d /etc/openparsec
-if ! sudo test -e /etc/openparsec/settings.env; then
-  python3 - "$lib/apps/control" <<'PY' | sudo install -m 600 /dev/stdin /etc/openparsec/settings.env
+# Written again for a new owner, and when an earlier run left it unusable.
+owner=$(sudo sed -n 's/^OPEN_PARSEC_OWNER_UID=//p' /etc/openparsec/settings.env 2>/dev/null || true)
+if [[ $owner != "$UID" ]]; then
+  settings=$(python3 - "$lib/apps/control" <<'PY'
 import os, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import control, displays
 directory = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'openparsec'
-config = control.load(directory)
-if not config['output2']:
-    try: primary = next((m['connector'] for m in displays.monitors()), None)
-    except displays.ERRORS: primary = None
-    config['output2'] = displays.choose(config, displays.connected(), primary)[1] or ''
+try: config = control.load(directory)
+except (ValueError, OSError) as error: sys.exit(f'{directory}/settings.json: {error}')
+try: first = displays.corner(displays.monitors())
+except displays.ERRORS: first = None
+config['output2'] = displays.choose(config, displays.connected(), first)[1] or ''
 print(control.environment(control.save(directory, config)), end='')
 PY
+  ) || die 'could not prepare the settings; nothing was started'
+  printf '%s\n' "$settings" | sudo install -m 600 /dev/stdin /etc/openparsec/settings.env
 fi
 if ! sudo test -e /etc/openparsec/session.env; then
   echo 'KESSEL_SESSION=' | sudo install -m 600 /dev/stdin /etc/openparsec/session.env
@@ -63,7 +67,8 @@ if [[ $answer == [yY]* ]]; then
 else
   sudo rm -f "$rule"
 fi
-sudo modprobe uinput
+[[ -d /sys/module/uinput ]] || sudo modprobe uinput ||
+  echo 'Remote keyboard and mouse will not work until you reboot: uinput could not be loaded.' >&2
 
 systemctl --user daemon-reload
 systemctl --user enable open-parsec-session.service

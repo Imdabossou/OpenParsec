@@ -12,6 +12,9 @@ The PKGBUILD downloads the original project's 0.2.0 archive, deletes the binarie
 - Sign-in finds Konsole and other terminals, not only Debian's and GNOME's.
 - The window buttons show under the Breeze theme.
 - The GNOME clipboard service that the panel switches on is included.
+- The web panel works with the second screen's settings.
+- Custom modes read the monitor's EDID again after a swap.
+- The password prompt has English text.
 
 ## Changing the patch
 

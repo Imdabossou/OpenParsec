@@ -3,7 +3,9 @@ post_install() {
 }
 
 post_upgrade() {
-  echo '==> Restart open-parsecd.service to use the new version (this disconnects clients).'
+  echo '==> To use the new version (this disconnects clients):'
+  echo '      sudo systemctl restart open-parsecd.service'
+  echo '      systemctl --user restart open-parsec-session.service'
 }
 
 pre_remove() {

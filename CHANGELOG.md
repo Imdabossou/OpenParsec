@@ -1,3 +1,12 @@
+# Arch package 0.2.0-2 — 2026-12-22
+
+- The panel and the host now agree on the automatic main screen: the one at the top left of the desktop.
+- A second screen that is plugged in later, or swapped with the main one, is offered for streaming again.
+- Setup recovers from a failed run, handles a change of user, and no longer stops when `uinput` cannot be loaded after a kernel update.
+- Cancelling the password prompt no longer opens a terminal, and there is more time to type the password. The prompt is in English, or French on French systems.
+- Custom modes use the connected monitor's own EDID after monitors are swapped.
+- The web panel unlocks again and keeps the settings it does not show.
+
 # Arch package 0.2.0-1 — 2026-12-18
 
 - First Arch Linux package, built from source, with KDE Plasma support and screen selection. See the [packaging notes](arch/README.md).
